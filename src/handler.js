@@ -115,6 +115,10 @@ exports.sendEmail = async (event) => {
     console.log('Correo enviado:', data.MessageId);
   } catch (err) {
     console.error('Error al enviar el correo:', err);
+    // Relanzamos para que SQS no borre el mensaje y lo reintente: si no,
+    // un fallo de SES (permisos, throttling, etc.) pierde el mensaje en
+    // silencio porque el batchSize=1 lo marca como "procesado" igual.
+    throw err;
   }
 };
 

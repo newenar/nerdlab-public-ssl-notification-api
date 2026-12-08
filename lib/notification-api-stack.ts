@@ -85,13 +85,19 @@ export class NotificationApiStack extends cdk.Stack {
       new lambdaEventSources.SqsEventSource(queue, { batchSize: 1, enabled: true }),
     );
 
-    // Permiso acotado a la identidad verificada que efectivamente usamos como
-    // remitente, en vez de '*' (cualquier identidad SES de la cuenta).
+    // Permiso acotado a las identidades verificadas que efectivamente usamos,
+    // en vez de '*' (cualquier identidad SES de la cuenta). SES exige permiso
+    // también sobre la identidad DESTINO cuando, como acá, el remitente y el
+    // destinatario son ambos identidades propias de la misma cuenta.
+    const sesIdentityArn = (identity: string) =>
+      `arn:${this.partition}:ses:${this.region}:${this.account}:identity/${identity}`;
+
     sendEmailFn.addToRolePolicy(
       new iam.PolicyStatement({
         actions: ['ses:SendEmail', 'ses:SendRawEmail'],
         resources: [
-          `arn:${this.partition}:ses:${this.region}:${this.account}:identity/${commonEnv.EMAIL_SOURCE}`,
+          sesIdentityArn(commonEnv.EMAIL_SOURCE),
+          sesIdentityArn(commonEnv.DESTINATION_EMAIL),
         ],
       }),
     );
