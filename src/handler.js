@@ -8,16 +8,45 @@ const sqsClient = new SQSClient({ region: process.env.REGION });
 const sesClient = new SESClient({ region: process.env.REGION });
 const QUEUE_URL = process.env.PENDING_MESSAGES_QUEUE;
 
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const MAX_LENGTHS = { name: 200, lastname: 200, email: 200, phone: 50, message: 5000 };
+
+function validatePayload(payload) {
+  if (!payload || typeof payload !== 'object') return 'Payload inválido';
+  const { name, lastname, email, message } = payload;
+  if (!name || !lastname || !email || !message) {
+    return 'Faltan campos requeridos (name, lastname, email, message)';
+  }
+  if (typeof email !== 'string' || !EMAIL_RE.test(email)) return 'Email inválido';
+  for (const [field, max] of Object.entries(MAX_LENGTHS)) {
+    const value = payload[field];
+    if (value != null && String(value).length > max) {
+      return `El campo "${field}" excede el largo máximo de ${max} caracteres`;
+    }
+  }
+  return null;
+}
+
 exports.reciveMessage = async (event) => {
+  let payload;
+  try {
+    payload = JSON.parse(event?.body ?? '');
+  } catch {
+    return sendResponse(400, 'JSON inválido');
+  }
+
+  const validationError = validatePayload(payload);
+  if (validationError) return sendResponse(400, validationError);
+
   const id = uuidv1();
-  const { name, lastname, phone, message, email } = JSON.parse(event?.body);
+  const { name, lastname, phone, message, email } = payload;
 
   const messageToSend = {
     id,
     name,
     email,
     lastname,
-    phone,
+    phone: phone ?? '',
     message,
     timestamp: Date.now(),
   };
@@ -34,9 +63,20 @@ exports.reciveMessage = async (event) => {
 
     return sendResponse(200, { id, messageId: data.MessageId });
   } catch (err) {
-    return sendResponse(500, err);
+    console.error('Error al encolar el mensaje:', err);
+    return sendResponse(500, 'Error al procesar el mensaje');
   }
 };
+
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  }[c]));
+}
 
 exports.sendEmail = async (event) => {
   console.log('Lambda sendEmail activada');
@@ -52,12 +92,14 @@ exports.sendEmail = async (event) => {
     return sendResponse(500, 'Error al leer el template HTML');
   }
 
+  // Todos los campos vienen de un formulario público: se escapan antes de
+  // insertarlos en el HTML del mail para evitar inyección de markup/links.
   htmlTemplate = htmlTemplate
-    .replace('{{name}}', message.name)
-    .replace('{{lastname}}', message.lastname)
-    .replace('{{message}}', message.message)
-    .replace('{{email}}', message.email)
-    .replace('{{phone}}', message.phone);
+    .replace('{{name}}', escapeHtml(message.name))
+    .replace('{{lastname}}', escapeHtml(message.lastname))
+    .replace('{{message}}', escapeHtml(message.message))
+    .replace('{{email}}', escapeHtml(message.email))
+    .replace('{{phone}}', escapeHtml(message.phone));
 
   try {
     const data = await sesClient.send(

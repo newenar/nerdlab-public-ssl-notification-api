@@ -4,6 +4,7 @@ import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as lambdaNodejs from 'aws-cdk-lib/aws-lambda-nodejs';
 import * as lambdaEventSources from 'aws-cdk-lib/aws-lambda-event-sources';
 import * as sqs from 'aws-cdk-lib/aws-sqs';
+import * as logs from 'aws-cdk-lib/aws-logs';
 import * as apigatewayv2 from 'aws-cdk-lib/aws-apigatewayv2';
 import * as integrations from 'aws-cdk-lib/aws-apigatewayv2-integrations';
 import { Construct } from 'constructs';
@@ -35,12 +36,25 @@ export class NotificationApiStack extends cdk.Stack {
       sourceMap: false,
     };
 
+    // Retención acotada de logs: evita que CloudWatch Logs acumule costo
+    // indefinidamente para una API de bajo volumen como esta.
+    const reciveMessageLogGroup = new logs.LogGroup(this, 'ReciveMessageLogs', {
+      retention: logs.RetentionDays.ONE_MONTH,
+      removalPolicy: cdk.RemovalPolicy.DESTROY,
+    });
+
+    const sendEmailLogGroup = new logs.LogGroup(this, 'SendEmailLogs', {
+      retention: logs.RetentionDays.ONE_MONTH,
+      removalPolicy: cdk.RemovalPolicy.DESTROY,
+    });
+
     const reciveMessageFn = new lambdaNodejs.NodejsFunction(this, 'ReciveMessage', {
       entry: path.join(__dirname, '../src/handler.js'),
       handler: 'reciveMessage',
       runtime: nodeRuntime,
       environment: commonEnv,
       bundling,
+      logGroup: reciveMessageLogGroup,
     });
 
     queue.grantSendMessages(reciveMessageFn);
@@ -61,16 +75,24 @@ export class NotificationApiStack extends cdk.Stack {
           ],
         },
       },
+      logGroup: sendEmailLogGroup,
     });
 
+    // enabled explícito: sin esto, alguien puede deshabilitar el trigger a mano
+    // desde la consola y un deploy posterior no lo corrige (CloudFormation no
+    // re-aplica una propiedad que el template nunca declaró explícitamente).
     sendEmailFn.addEventSource(
-      new lambdaEventSources.SqsEventSource(queue, { batchSize: 1 }),
+      new lambdaEventSources.SqsEventSource(queue, { batchSize: 1, enabled: true }),
     );
 
+    // Permiso acotado a la identidad verificada que efectivamente usamos como
+    // remitente, en vez de '*' (cualquier identidad SES de la cuenta).
     sendEmailFn.addToRolePolicy(
       new iam.PolicyStatement({
         actions: ['ses:SendEmail', 'ses:SendRawEmail'],
-        resources: ['*'],
+        resources: [
+          `arn:${this.partition}:ses:${this.region}:${this.account}:identity/${commonEnv.EMAIL_SOURCE}`,
+        ],
       }),
     );
 
